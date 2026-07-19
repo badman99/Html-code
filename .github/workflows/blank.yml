@@ -2,6 +2,13 @@ name: OpenCode Docker & Tunnel Runner
 
 on:
   workflow_dispatch: # मैन्युअली चालू करने के लिए
+  repository_dispatch:
+    types: [activate-runner] # Cloudflare Worker से चालू करने के लिए
+
+# ये फीचर पुराने रनर को किल कर देगा अगर नया चालू हुआ तो
+concurrency:
+  group: opencode-runner
+  cancel-in-progress: true
 
 jobs:
   run-opencode-docker:
@@ -21,7 +28,6 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
           echo "=== Starting Docker Container ==="
-          # डॉकर को बैकग्राउंड (-d) में चला रहे हैं और पोर्ट 7860 को होस्ट से मैप कर रहे हैं
           docker run -d \
             --name opencode-container \
             -p 7860:7860 \
@@ -29,10 +35,9 @@ jobs:
             -e GH_PAT="${GH_PAT}" \
             opencode-app
           
-          # डॉकर को पूरी तरह स्टार्ट होने के लिए 10 सेकंड दे रहे हैं
-          sleep 10
+          sleep 10 # डॉकर को सांस लेने का टाइम दे रहे हैं
 
-      - name: Bore Tunnel & Redis Watchdog
+      - name: Bore Tunnel & Master Watchdog
         env:
           REDIS_URL: ${{ secrets.REDIS_URL }}
           REDIS_TOKEN: ${{ secrets.REDIS_TOKEN }}
@@ -42,35 +47,39 @@ jobs:
           tar -xzf bore-v0.5.1-x86_64-unknown-linux-musl.tar.gz
           chmod +x bore
 
-          echo "=== Starting Bore Watchdog ==="
-          # ये लूप 6 घंटे तक (जब तक GHA इसे किल न करे) चलता रहेगा
+          echo "=== Starting Master Watchdog ==="
+          # ये लूप 6 घंटे तक चलेगा (GHA limit)
           while true; do
-            echo "Starting bore tunnel..."
-            ./bore local 7860 --to bore.pub > bore.log 2>&1 &
-            BORE_PID=$!
-
-            # टनल कनेक्ट होने के लिए 5 सेकंड का वेट
-            sleep 5
-
-            # लॉग से पोर्ट निकालो
-            BORE_PORT=$(grep -oP 'listening at bore\.pub:\K\d+' bore.log | tail -1)
-            
-            if [ -n "$BORE_PORT" ]; then
-              BORE_URL="http://bore.pub:$BORE_PORT"
-              echo "✅ TUNNEL ESTABLISHED: $BORE_URL"
-              
-              # Redis में नया URL अपडेट करो
-              curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
-                   -H "Authorization: Bearer $REDIS_TOKEN" \
-                   -d "$BORE_URL"
-              echo "✅ Redis Updated!"
-            else
-              echo "❌ Failed to get bore port. Retrying..."
+            # 1. चेक करो कि Docker कंटेनर ज़िंदा है या नहीं
+            if ! docker ps | grep -q opencode-container; then
+              echo "❌ CRITICAL: Docker container died! Exiting..."
+              exit 1
             fi
 
-            # यहाँ स्क्रिप्ट रुक जाएगी और bore के मरने का इंतज़ार करेगी
-            wait $BORE_PID
-            
-            echo "⚠️ Bore disconnected or crashed! Restarting in 3 seconds..."
-            sleep 3
+            # 2. चेक करो कि Bore टनल ज़िंदा है या नहीं
+            if ! pgrep -x "bore" > /dev/null; then
+              echo "⚠️ Bore is down. Starting bore tunnel..."
+              ./bore local 7860 --to bore.pub > bore.log 2>&1 &
+              
+              sleep 5 # कनेक्ट होने का वेट
+
+              # लॉग से नया पोर्ट निकालो
+              BORE_PORT=$(grep -oP 'listening at bore\.pub:\K\d+' bore.log | tail -1)
+              
+              if [ -n "$BORE_PORT" ]; then
+                BORE_URL="http://bore.pub:$BORE_PORT"
+                echo "✅ TUNNEL ESTABLISHED: $BORE_URL"
+                
+                # Redis में नया URL अपडेट करो (Upstash format)
+                curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
+                     -H "Authorization: Bearer $REDIS_TOKEN" \
+                     -d "\"$BORE_URL\""
+                echo "✅ Redis Updated!"
+              else
+                echo "❌ Failed to get bore port. Will retry next loop."
+              fi
+            fi
+
+            # हर 5 सेकंड में सिस्टम का हेल्थ चेक करेगा
+            sleep 5
           done
