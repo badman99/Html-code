@@ -1,0 +1,76 @@
+name: OpenCode Docker & Tunnel Runner
+
+on:
+  workflow_dispatch: # मैन्युअली चालू करने के लिए
+
+jobs:
+  run-opencode-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build OpenCode Docker Image
+        run: |
+          echo "=== Building Docker Image ==="
+          docker build -t opencode-app .
+
+      - name: Run OpenCode Docker Container
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          echo "=== Starting Docker Container ==="
+          # डॉकर को बैकग्राउंड (-d) में चला रहे हैं और पोर्ट 7860 को होस्ट से मैप कर रहे हैं
+          docker run -d \
+            --name opencode-container \
+            -p 7860:7860 \
+            -e HF_TOKEN="${HF_TOKEN}" \
+            -e GH_PAT="${GH_PAT}" \
+            opencode-app
+          
+          # डॉकर को पूरी तरह स्टार्ट होने के लिए 10 सेकंड दे रहे हैं
+          sleep 10
+
+      - name: Bore Tunnel & Redis Watchdog
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          REDIS_TOKEN: ${{ secrets.REDIS_TOKEN }}
+        run: |
+          echo "=== Downloading Bore ==="
+          wget -q https://github.com/ekzhang/bore/releases/download/v0.5.1/bore-v0.5.1-x86_64-unknown-linux-musl.tar.gz
+          tar -xzf bore-v0.5.1-x86_64-unknown-linux-musl.tar.gz
+          chmod +x bore
+
+          echo "=== Starting Bore Watchdog ==="
+          # ये लूप 6 घंटे तक (जब तक GHA इसे किल न करे) चलता रहेगा
+          while true; do
+            echo "Starting bore tunnel..."
+            ./bore local 7860 --to bore.pub > bore.log 2>&1 &
+            BORE_PID=$!
+
+            # टनल कनेक्ट होने के लिए 5 सेकंड का वेट
+            sleep 5
+
+            # लॉग से पोर्ट निकालो
+            BORE_PORT=$(grep -oP 'listening at bore\.pub:\K\d+' bore.log | tail -1)
+            
+            if [ -n "$BORE_PORT" ]; then
+              BORE_URL="http://bore.pub:$BORE_PORT"
+              echo "✅ TUNNEL ESTABLISHED: $BORE_URL"
+              
+              # Redis में नया URL अपडेट करो
+              curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
+                   -H "Authorization: Bearer $REDIS_TOKEN" \
+                   -d "$BORE_URL"
+              echo "✅ Redis Updated!"
+            else
+              echo "❌ Failed to get bore port. Retrying..."
+            fi
+
+            # यहाँ स्क्रिप्ट रुक जाएगी और bore के मरने का इंतज़ार करेगी
+            wait $BORE_PID
+            
+            echo "⚠️ Bore disconnected or crashed! Restarting in 3 seconds..."
+            sleep 3
+          done
