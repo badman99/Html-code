@@ -48,7 +48,7 @@ ENV OPENCODE_DATA_DIR=/home
 ENV HOME=/home
 ENV PATH="/root/.local/bin:/home/node/.local/bin:/home/.local/bin:$PATH"
 ENV NODE_OPTIONS="--max-old-space-size=14336"
-ENV OPENCODE_SERVER_AUTH=false
+ENV OPENCODE_SERVER_AUTH=true
 
 
 # 8. Expose port 7860
