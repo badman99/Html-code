@@ -83,8 +83,8 @@ RAM_LIMIT_KB=$((14 * 1024 * 1024))
 
 start_opencode() {
     echo '=== [STEP 2] STARTING OPENCODE ==='
-  #  export OPENCODE_SERVER_USERNAME=${OPENCODE_SERVER_USERNAME}
-  #  export OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD}
+    export OPENCODE_SERVER_USERNAME=${OPENCODE_SERVER_USERNAME}
+    export OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD}
     
     # '>' की जगह 2>&1 | tee इस्तेमाल करेंगे ताकि logs फाइल में भी सेव हों और स्क्रीन पर भी दिखें! 👀
     opencode web --port 7860 --hostname 0.0.0.0 2>&1 | tee /tmp/opencode.log &
