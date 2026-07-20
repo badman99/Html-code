@@ -26,6 +26,9 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          # 🔐 GitHub Secrets से यूजरनेम और पासवर्ड उठा रहे हैं
+          OC_USER: ${{ secrets.FIREWALL_USER }} 
+          OC_PASS: ${{ secrets.FIREWALL_PASS }}
         run: |
           echo "=== Starting Docker Container ==="
           docker run -d \
@@ -33,6 +36,8 @@ jobs:
             -p 7860:7860 \
             -e HF_TOKEN="${HF_TOKEN}" \
             -e GH_PAT="${GH_PAT}" \
+            -e OPENCODE_SERVER_USERNAME="${OC_USER}" \
+            -e OPENCODE_SERVER_PASSWORD="${OC_PASS}" \
             opencode-app
           
           sleep 10 # डॉकर को सांस लेने का टाइम दे रहे हैं
@@ -56,8 +61,8 @@ jobs:
               exit 1
             fi
 
-            # 2. चेक करो कि Bore टनल ज़िंदा है या नहीं
-            if ! pgrep -x "bore" > /dev/null; then
+            # 2. चेक करो कि Bore टनल ज़िंदा है या नहीं (Fixed pgrep condition)
+            if ! pgrep -f "bore local" > /dev/null; then
               echo "⚠️ Bore is down. Starting bore tunnel..."
               ./bore local 7860 --to bore.pub > bore.log 2>&1 &
               
@@ -68,12 +73,18 @@ jobs:
               
               if [ -n "$BORE_PORT" ]; then
                 BORE_URL="http://bore.pub:$BORE_PORT"
-                echo "✅ TUNNEL ESTABLISHED: $BORE_URL"
                 
-                # Redis में नया URL अपडेट करो (Upstash format)
+                # 🛡️ SECURITY MASKING: GitHub को बोलो कि इस URL और PORT को लॉग्स में छुपा दे (***)
+                echo "::add-mask::$BORE_URL"
+                echo "::add-mask::$BORE_PORT"
+                
+                echo "✅ TUNNEL ESTABLISHED: [ URL HIDDEN FOR SECURITY ]"
+                
+                # Redis में नया URL अपडेट करो (Output hide कर दिया है > /dev/null से)
                 curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
                      -H "Authorization: Bearer $REDIS_TOKEN" \
-                     -d "\"$BORE_URL\""
+                     -d "\"$BORE_URL\"" > /dev/null 2>&1
+                
                 echo "✅ Redis Updated!"
               else
                 echo "❌ Failed to get bore port. Will retry next loop."
