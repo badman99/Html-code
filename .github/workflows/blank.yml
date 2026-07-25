@@ -1,37 +1,35 @@
-name: OpenCode Docker & Tunnel Runner
+name: "OpenCode Docker & Tunnel Runner"
 
 on:
-  workflow_dispatch: # मैन्युअली चालू करने के लिए
+  workflow_dispatch:
   repository_dispatch:
-    types: [activate-runner] # Cloudflare Worker से चालू करने के लिए
+    types: 
+      - activate-runner
 
-# ये फीचर पुराने रनर को किल कर देगा अगर नया चालू हुआ तो
 concurrency:
-  group: opencode-runner
+  group: "opencode-runner"
   cancel-in-progress: true
 
 jobs:
   run-opencode-docker:
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Checkout Repository
+      - name: "Checkout Repository"
         uses: actions/checkout@v4
 
-      - name: 🛠️ Build OpenCode Docker Image
+      - name: "Build OpenCode Docker Image"
         run: |
           echo "=== Building Docker Image ==="
           docker build -t opencode-app .
 
-      - name: 🚀 Start Empty Container (Background)
+      - name: "Start Empty Container (Background)"
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
-          # 🔐 GitHub Secrets से यूजरनेम और पासवर्ड उठा रहे हैं
           OC_USER: ${{ secrets.FIREWALL_USER }} 
           OC_PASS: ${{ secrets.FIREWALL_PASS }}
         run: |
           echo "=== Starting Docker Container in Sleep Mode ==="
-          # डॉकर कंटेनर को बैकग्राउंड में चला रहे हैं बिना कुछ रन किए (sleep infinity)
           docker run -d \
             --name opencode-container \
             --entrypoint sleep \
@@ -42,32 +40,29 @@ jobs:
             -e OPENCODE_SERVER_PASSWORD="${OC_PASS}" \
             opencode-app infinity
 
-      - name: 🔄 Step 1: Restore HF Backup
+      - name: "Step 1: Restore HF Backup"
         run: |
           echo "=== Executing HF Restore ==="
-          # कंटेनर के अंदर जाकर सिर्फ Restore वाला फंक्शन चलाओ (लॉग्स सीधे UI में दिखेंगे)
           docker exec opencode-container /entrypoint.sh restore
 
-      - name: ⚙️ Step 2: Sync Config & Plugins
+      - name: "Step 2: Sync Config & Plugins"
         run: |
           echo "=== Executing Config Sync ==="
           docker exec opencode-container /entrypoint.sh config
 
-      - name: 🌐 Step 3: Boot OpenCode Server
+      - name: "Step 3: Boot OpenCode Server"
         run: |
           echo "=== Starting OpenCode Backend ==="
-          # सर्वर को बैकग्राउंड में स्टार्ट कर दो
           docker exec -d opencode-container /entrypoint.sh start
           
           echo "Checking if port 7860 is fully active... (Waiting for boot)"
-          # जब तक OpenCode पूरी तरह चालू नहीं होता, आगे नहीं बढ़ेंगे
           while ! curl -s http://localhost:7860 > /dev/null; do
             echo "Waiting for OpenCode..."
             sleep 5
           done
           echo "✅ OpenCode Server is LIVE and accepting connections!"
 
-      - name: 🔗 Bore Tunnel & Master Watchdog
+      - name: "Bore Tunnel & Master Watchdog"
         env:
           REDIS_URL: ${{ secrets.REDIS_URL }}
           REDIS_TOKEN: ${{ secrets.REDIS_TOKEN }}
@@ -78,34 +73,28 @@ jobs:
           chmod +x bore
 
           echo "=== Starting Master Watchdog ==="
-          # ये लूप 6 घंटे तक चलेगा (GHA limit)
           while true; do
-            # 1. चेक करो कि Docker कंटेनर ज़िंदा है या नहीं
             if ! docker ps | grep -q opencode-container; then
               echo "❌ CRITICAL: Docker container died! Exiting..."
               exit 1
             fi
 
-            # 2. चेक करो कि Bore टनल ज़िंदा है या नहीं
             if ! pgrep -f "bore local" > /dev/null; then
               echo "⚠️ Bore is down. Starting bore tunnel..."
               ./bore local 7860 --to bore.pub > bore.log 2>&1 &
               
-              sleep 5 # कनेक्ट होने का वेट
+              sleep 5
 
-              # लॉग से नया पोर्ट निकालो
               BORE_PORT=$(grep -oP 'listening at bore\.pub:\K\d+' bore.log | tail -1)
               
               if [ -n "$BORE_PORT" ]; then
                 BORE_URL="http://bore.pub:$BORE_PORT"
                 
-                # 🛡️ SECURITY MASKING: GitHub को बोलो कि इस URL और PORT को लॉग्स में छुपा दे (***)
                 echo "::add-mask::$BORE_URL"
                 echo "::add-mask::$BORE_PORT"
                 
                 echo "✅ TUNNEL ESTABLISHED: [ URL HIDDEN FOR SECURITY ]"
                 
-                # Redis में नया URL अपडेट करो (Output hide कर दिया है > /dev/null से)
                 curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
                      -H "Authorization: Bearer $REDIS_TOKEN" \
                      -d "\"$BORE_URL\"" > /dev/null 2>&1
@@ -116,6 +105,5 @@ jobs:
               fi
             fi
 
-            # हर 5 सेकंड में सिस्टम का हेल्थ चेक करेगा
             sleep 5
           done
