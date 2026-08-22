@@ -76,20 +76,32 @@ jobs:
               echo "Cloning ai-proxy..."
               git clone --depth=1 "https://${GH_PAT}@github.com/${AI_PROXY_REPO}" /opt/ai-proxy 2>&1 \
                 && echo "ai-proxy cloned" \
-                || echo "ai-proxy clone failed"
+                || { echo "ai-proxy clone failed"; exit 1; }
             fi
-            cd /opt/ai-proxy 2>/dev/null || exit 1
-            if pgrep -f "ai-proxy/src/index.js" > /dev/null; then
+            cd /opt/ai-proxy || exit 1
+            if curl -s -m 2 http://localhost:3100/health > /dev/null 2>&1; then
               echo "ai-proxy already running"
             else
-              PORT=3100 nohup node /opt/ai-proxy/src/index.js > /tmp/ai-proxy.log 2>&1 &
+              PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &
               echo "ai-proxy started on :3100"
             fi
+            sleep 2
           '
           echo "=== Verifying ai-proxy health ==="
-          docker exec opencode-container curl -s http://localhost:3100/health
-          echo ""
-          echo "✅ ai-proxy is LIVE on :3100"
+          for i in $(seq 1 10); do
+            if docker exec opencode-container curl -s -m 3 http://localhost:3100/health > /dev/null 2>&1; then
+              docker exec opencode-container curl -s http://localhost:3100/health
+              echo ""
+              echo "✅ ai-proxy is LIVE on :3100"
+              exit 0
+            fi
+            echo "Waiting for ai-proxy boot... ($i/10)"
+            sleep 2
+          done
+          echo "❌ ai-proxy failed to become healthy"
+          echo "=== ai-proxy log ==="
+          docker exec opencode-container cat /tmp/ai-proxy.log 2>/dev/null | tail -30
+          exit 1
 
       - name: "Bore Tunnel & Master Watchdog"
         env:
