@@ -74,9 +74,9 @@ jobs:
             opencode-container bash -c '
             if [ ! -d /opt/ai-proxy ]; then
               echo "Cloning ai-proxy..."
-              git clone --depth=1 "https://${GH_PAT}@${AI_PROXY_REPO}" /opt/ai-proxy 2>/dev/null \
+              git clone --depth=1 "https://${GH_PAT}@github.com/${AI_PROXY_REPO}" /opt/ai-proxy 2>&1 \
                 && echo "ai-proxy cloned" \
-                || echo "ai-proxy clone failed (exists?)"
+                || echo "ai-proxy clone failed"
             fi
             cd /opt/ai-proxy 2>/dev/null || exit 1
             if pgrep -f "ai-proxy/src/index.js" > /dev/null; then

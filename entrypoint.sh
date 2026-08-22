@@ -57,7 +57,7 @@ run_config() {
     # ============================================
     echo '=== [CONFIG] Syncing $HOME/.config from GitHub ==='
 
-    CONFIG_REPO="https://${GH_PAT}@${CONFIG_REPO}"
+    CONFIG_REPO="https://${GH_PAT}@github.com/${CONFIG_REPO}"
     CONFIG_TEMP=$(mktemp -d)
 
     if git clone --depth=1 "$CONFIG_REPO" "$CONFIG_TEMP" 2>/dev/null; then
