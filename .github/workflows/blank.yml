@@ -42,28 +42,6 @@ jobs:
             -e CONFIG_REPO="${CONFIG_REPO}" \
             opencode-app infinity
 
-      - name: "Step 1: Restore HF Backup"
-        run: |
-          echo "=== Executing HF Restore ==="
-          docker exec opencode-container /entrypoint.sh restore
-
-      - name: "Step 2: Sync Config & Plugins"
-        run: |
-          echo "=== Executing Config Sync ==="
-          docker exec opencode-container /entrypoint.sh config
-
-      - name: "Step 3: Boot OpenCode Server"
-        run: |
-          echo "=== Starting OpenCode Backend ==="
-          docker exec -d opencode-container /entrypoint.sh start
-          
-          echo "Checking if port 7860 is fully active... (Waiting for boot)"
-          while ! curl -s http://localhost:7860 > /dev/null; do
-            echo "Waiting for OpenCode..."
-            sleep 5
-          done
-          echo "✅ OpenCode Server is LIVE and accepting connections!"
-
       - name: "AI Proxy Setup & Start"
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -102,6 +80,28 @@ jobs:
           echo "=== ai-proxy log ==="
           docker exec opencode-container cat /tmp/ai-proxy.log 2>/dev/null | tail -30
           exit 1
+
+      - name: "Step 1: Restore HF Backup"
+        run: |
+          echo "=== Executing HF Restore ==="
+          docker exec opencode-container /entrypoint.sh restore
+
+      - name: "Step 2: Sync Config & Plugins"
+        run: |
+          echo "=== Executing Config Sync ==="
+          docker exec opencode-container /entrypoint.sh config
+
+      - name: "Step 3: Boot OpenCode Server"
+        run: |
+          echo "=== Starting OpenCode Backend ==="
+          docker exec -d opencode-container /entrypoint.sh start
+          
+          echo "Checking if port 7860 is fully active... (Waiting for boot)"
+          while ! curl -s http://localhost:7860 > /dev/null; do
+            echo "Waiting for OpenCode..."
+            sleep 5
+          done
+          echo "✅ OpenCode Server is LIVE and accepting connections!"
 
       - name: "Bore Tunnel & Master Watchdog"
         env:
