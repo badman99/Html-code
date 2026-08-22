@@ -28,6 +28,7 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT }}
           OC_USER: ${{ secrets.FIREWALL_USER }} 
           OC_PASS: ${{ secrets.FIREWALL_PASS }}
+          CONFIG_REPO: ${{ secrets.CONFIG_REPO }}
         run: |
           echo "=== Starting Docker Container in Sleep Mode ==="
           docker run -d \
@@ -38,6 +39,7 @@ jobs:
             -e GH_PAT="${GH_PAT}" \
             -e OPENCODE_SERVER_USERNAME="${OC_USER}" \
             -e OPENCODE_SERVER_PASSWORD="${OC_PASS}" \
+            -e CONFIG_REPO="${CONFIG_REPO}" \
             opencode-app infinity
 
       - name: "Step 1: Restore HF Backup"
@@ -61,6 +63,33 @@ jobs:
             sleep 5
           done
           echo "✅ OpenCode Server is LIVE and accepting connections!"
+
+      - name: "AI Proxy Setup & Start"
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          AI_PROXY_REPO: ${{ secrets.AI_PROXY_REPO }}
+        run: |
+          echo "=== Setting up ai-proxy on :3100 ==="
+          docker exec -e GH_PAT="$GH_PAT" -e AI_PROXY_REPO="$AI_PROXY_REPO" \
+            opencode-container bash -c '
+            if [ ! -d /opt/ai-proxy ]; then
+              echo "Cloning ai-proxy..."
+              git clone --depth=1 "https://${GH_PAT}@${AI_PROXY_REPO}" /opt/ai-proxy 2>/dev/null \
+                && echo "ai-proxy cloned" \
+                || echo "ai-proxy clone failed (exists?)"
+            fi
+            cd /opt/ai-proxy 2>/dev/null || exit 1
+            if pgrep -f "ai-proxy/src/index.js" > /dev/null; then
+              echo "ai-proxy already running"
+            else
+              PORT=3100 nohup node /opt/ai-proxy/src/index.js > /tmp/ai-proxy.log 2>&1 &
+              echo "ai-proxy started on :3100"
+            fi
+          '
+          echo "=== Verifying ai-proxy health ==="
+          docker exec opencode-container curl -s http://localhost:3100/health
+          echo ""
+          echo "✅ ai-proxy is LIVE on :3100"
 
       - name: "Bore Tunnel & Master Watchdog"
         env:
@@ -103,6 +132,12 @@ jobs:
               else
                 echo "❌ Failed to get bore port. Will retry next loop."
               fi
+            fi
+
+            if ! docker exec opencode-container curl -s http://localhost:3100/health > /dev/null 2>&1; then
+              echo "⚠️ ai-proxy down! Restarting..."
+              docker exec -d opencode-container bash -c 'cd /opt/ai-proxy && PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &'
+              sleep 3
             fi
 
             sleep 5
