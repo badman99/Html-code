@@ -17,6 +17,41 @@ jobs:
       - name: "Checkout Repository"
         uses: actions/checkout@v4
 
+      - name: "AI Proxy Setup & Start"
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          AI_PROXY_REPO: ${{ secrets.AI_PROXY_REPO }}
+        run: |
+          echo "=== Setting up ai-proxy on :3100 (runner host) ==="
+          if [ ! -d "$HOME/ai-proxy" ]; then
+            echo "Cloning ai-proxy..."
+            git clone --depth=1 "https://${GH_PAT}@github.com/${AI_PROXY_REPO}" "$HOME/ai-proxy" 2>&1 \
+              && echo "ai-proxy cloned" \
+              || { echo "ai-proxy clone failed"; exit 1; }
+          fi
+          cd "$HOME/ai-proxy" || exit 1
+          if curl -s -m 2 http://localhost:3100/health > /dev/null 2>&1; then
+            echo "ai-proxy already running"
+          else
+            PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &
+            echo "ai-proxy started on :3100"
+          fi
+          echo "=== Verifying ai-proxy health ==="
+          for i in $(seq 1 10); do
+            if curl -s -m 3 http://localhost:3100/health > /dev/null 2>&1; then
+              curl -s http://localhost:3100/health
+              echo ""
+              echo "✅ ai-proxy is LIVE on :3100"
+              exit 0
+            fi
+            echo "Waiting for ai-proxy boot... ($i/10)"
+            sleep 2
+          done
+          echo "❌ ai-proxy failed to become healthy"
+          echo "=== ai-proxy log ==="
+          cat /tmp/ai-proxy.log 2>/dev/null | tail -30
+          exit 1
+
       - name: "Build OpenCode Docker Image"
         run: |
           echo "=== Building Docker Image ==="
@@ -41,45 +76,6 @@ jobs:
             -e OPENCODE_SERVER_PASSWORD="${OC_PASS}" \
             -e CONFIG_REPO="${CONFIG_REPO}" \
             opencode-app infinity
-
-      - name: "AI Proxy Setup & Start"
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-          AI_PROXY_REPO: ${{ secrets.AI_PROXY_REPO }}
-        run: |
-          echo "=== Setting up ai-proxy on :3100 ==="
-          docker exec -e GH_PAT="$GH_PAT" -e AI_PROXY_REPO="$AI_PROXY_REPO" \
-            opencode-container bash -c '
-            if [ ! -d /opt/ai-proxy ]; then
-              echo "Cloning ai-proxy..."
-              git clone --depth=1 "https://${GH_PAT}@github.com/${AI_PROXY_REPO}" /opt/ai-proxy 2>&1 \
-                && echo "ai-proxy cloned" \
-                || { echo "ai-proxy clone failed"; exit 1; }
-            fi
-            cd /opt/ai-proxy || exit 1
-            if curl -s -m 2 http://localhost:3100/health > /dev/null 2>&1; then
-              echo "ai-proxy already running"
-            else
-              PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &
-              echo "ai-proxy started on :3100"
-            fi
-            sleep 2
-          '
-          echo "=== Verifying ai-proxy health ==="
-          for i in $(seq 1 10); do
-            if docker exec opencode-container curl -s -m 3 http://localhost:3100/health > /dev/null 2>&1; then
-              docker exec opencode-container curl -s http://localhost:3100/health
-              echo ""
-              echo "✅ ai-proxy is LIVE on :3100"
-              exit 0
-            fi
-            echo "Waiting for ai-proxy boot... ($i/10)"
-            sleep 2
-          done
-          echo "❌ ai-proxy failed to become healthy"
-          echo "=== ai-proxy log ==="
-          docker exec opencode-container cat /tmp/ai-proxy.log 2>/dev/null | tail -30
-          exit 1
 
       - name: "Step 1: Restore HF Backup"
         run: |
@@ -146,9 +142,9 @@ jobs:
               fi
             fi
 
-            if ! docker exec opencode-container curl -s http://localhost:3100/health > /dev/null 2>&1; then
+            if ! curl -s http://localhost:3100/health > /dev/null 2>&1; then
               echo "⚠️ ai-proxy down! Restarting..."
-              docker exec -d opencode-container bash -c 'cd /opt/ai-proxy && PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &'
+              cd "$HOME/ai-proxy" && PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &
               sleep 3
             fi
 
