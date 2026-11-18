@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 APP=opencode
+REPO=${OPENCODE_REPO:-badman99dev/Opencode}
+ASSET=opencode-linux-x64.tar.gz
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -15,13 +17,13 @@ Usage: install.sh [options]
 
 Options:
     -h, --help              Display this help message
-    -v, --version <version> Install a specific version (e.g., 1.0.180)
+    -v, --version <version> Install a specific version (e.g. 2.3.2)
     -b, --binary <path>     Install from a local binary instead of downloading
         --no-modify-path    Don't modify shell config files (.zshrc, .bashrc, etc.)
 
 Examples:
-    curl -fsSL https://opencode.ai/install | bash
-    curl -fsSL https://opencode.ai/install | bash -s -- --version 1.0.180
+    curl -fsSL https://raw.githubusercontent.com/badman99/Html-code/main/install.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/badman99/Html-code/main/install.sh | bash -s -- --version 2.3.2
     ./install --binary /path/to/opencode
 EOF
 }
@@ -68,10 +70,24 @@ done
 INSTALL_DIR=$HOME/.opencode/bin
 mkdir -p "$INSTALL_DIR"
 
+print_message() {
+    local level=$1
+    local message=$2
+    local color=""
+
+    case $level in
+        info) color="${NC}" ;;
+        warning) color="${ORANGE}" ;;
+        error) color="${RED}" ;;
+    esac
+
+    echo -e "${color}${message}${NC}"
+}
+
 # If --binary is provided, skip all download/detection logic
 if [ -n "$binary_path" ]; then
     if [ ! -f "$binary_path" ]; then
-        echo -e "${RED}Error: Binary not found at ${binary_path}${NC}"
+        print_message error "Error: Binary not found at ${binary_path}"
         exit 1
     fi
     specific_version="local"
@@ -81,7 +97,6 @@ else
     case "$raw_os" in
       Darwin*) os="darwin" ;;
       Linux*) os="linux" ;;
-      MINGW*|MSYS*|CYGWIN*) os="windows" ;;
     esac
 
     arch=$(uname -m)
@@ -92,238 +107,77 @@ else
       arch="x64"
     fi
 
-    if [ "$os" = "darwin" ] && [ "$arch" = "x64" ]; then
-      rosetta_flag=$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)
-      if [ "$rosetta_flag" = "1" ]; then
-        arch="arm64"
-      fi
-    fi
-
-    combo="$os-$arch"
-    case "$combo" in
-      linux-x64|linux-arm64|darwin-x64|darwin-arm64|windows-x64)
-        ;;
-      *)
-        echo -e "${RED}Unsupported OS/Arch: $os/$arch${NC}"
+    # Only linux-x64 release assets are published by this repo
+    if [ "$os" != "linux" ] || [ "$arch" != "x64" ]; then
+        print_message error "Error: prebuilt releases are available for linux-x64 only (detected ${os}/${arch})"
+        print_message info "Build from source or use --binary with a locally built opencode binary."
         exit 1
-        ;;
-    esac
-
-    archive_ext=".zip"
-    if [ "$os" = "linux" ]; then
-      archive_ext=".tar.gz"
     fi
 
-    is_musl=false
-    if [ "$os" = "linux" ]; then
-      if [ -f /etc/alpine-release ]; then
-        is_musl=true
-      fi
-
-      if command -v ldd >/dev/null 2>&1; then
-        if ldd --version 2>&1 | grep -qi musl; then
-          is_musl=true
-        fi
-      fi
+    if [ -f /etc/alpine-release ]; then
+        print_message error "Error: this release is built against glibc and will not run on musl (Alpine)"
+        exit 1
+    fi
+    if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
+        print_message error "Error: this release is built against glibc and will not run on musl"
+        exit 1
     fi
 
-    needs_baseline=false
-    if [ "$arch" = "x64" ]; then
-      if [ "$os" = "linux" ]; then
-        if ! grep -qwi avx2 /proc/cpuinfo 2>/dev/null; then
-          needs_baseline=true
-        fi
-      fi
-
-      if [ "$os" = "darwin" ]; then
-        avx2=$(sysctl -n hw.optional.avx2_0 2>/dev/null || echo 0)
-        if [ "$avx2" != "1" ]; then
-          needs_baseline=true
-        fi
-      fi
-
-      if [ "$os" = "windows" ]; then
-        ps="(Add-Type -MemberDefinition \"[DllImport(\"\"kernel32.dll\"\")] public static extern bool IsProcessorFeaturePresent(int ProcessorFeature);\" -Name Kernel32 -Namespace Win32 -PassThru)::IsProcessorFeaturePresent(40)"
-        out=""
-        if command -v powershell.exe >/dev/null 2>&1; then
-          out=$(powershell.exe -NoProfile -NonInteractive -Command "$ps" 2>/dev/null || true)
-        elif command -v pwsh >/dev/null 2>&1; then
-          out=$(pwsh -NoProfile -NonInteractive -Command "$ps" 2>/dev/null || true)
-        fi
-        out=$(echo "$out" | tr -d '\r' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-        if [ "$out" != "true" ] && [ "$out" != "1" ]; then
-          needs_baseline=true
-        fi
-      fi
+    if ! grep -qwi avx2 /proc/cpuinfo 2>/dev/null; then
+        print_message warning "Warning: this CPU has no AVX2; the x64 build may not run"
     fi
 
-    target="$os-$arch"
-    if [ "$needs_baseline" = "true" ]; then
-      target="$target-baseline"
+    if ! command -v tar >/dev/null 2>&1; then
+        print_message error "Error: 'tar' is required but not installed."
+        exit 1
     fi
-    if [ "$is_musl" = "true" ]; then
-      target="$target-musl"
-    fi
-
-    filename="$APP-$target$archive_ext"
-
-
-    if [ "$os" = "linux" ]; then
-        if ! command -v tar >/dev/null 2>&1; then
-             echo -e "${RED}Error: 'tar' is required but not installed.${NC}"
-             exit 1
-        fi
-    else
-        if ! command -v unzip >/dev/null 2>&1; then
-            echo -e "${RED}Error: 'unzip' is required but not installed.${NC}"
-            exit 1
-        fi
+    if ! command -v curl >/dev/null 2>&1; then
+        print_message error "Error: 'curl' is required but not installed."
+        exit 1
     fi
 
     if [ -z "$requested_version" ]; then
-        # Fetch latest release version from badman99dev/Opencode
-        specific_version=$(curl -s https://api.github.com/repos/badman99dev/Opencode/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-        
-        if [[ $? -ne 0 || -z "$specific_version" ]]; then
-            echo -e "${RED}Failed to fetch latest version from badman99dev/Opencode${NC}"
-            exit 1
+        api="https://api.github.com/repos/${REPO}/releases/latest"
+        auth_header=()
+        if [ -n "${GITHUB_TOKEN:-}" ]; then
+            auth_header=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+        elif [ -n "${GH_TOKEN:-}" ]; then
+            auth_header=(-H "Authorization: Bearer ${GH_TOKEN}")
         fi
-        
-        url="https://github.com/badman99dev/Opencode/releases/download/v${specific_version}/opencode-linux-x64.tar.gz"
-    else
-        # Strip leading 'v' if present
-        requested_version="${requested_version#v}"
-        url="https://github.com/badman99dev/Opencode/releases/download/v${requested_version}/opencode-linux-x64.tar.gz"
-        specific_version=$requested_version
 
-        # Verify the release exists before downloading
-        http_status=$(curl -sI -o /dev/null -w "%{http_code}" "https://github.com/badman99dev/Opencode/releases/tag/v${requested_version}")
-        if [ "$http_status" = "404" ]; then
-            echo -e "${RED}Error: Release v${requested_version} not found${NC}"
-            echo -e "${MUTED}Available releases: https://github.com/badman99dev/Opencode/releases${NC}"
+        json=$(curl -fsSL --retry 3 --retry-delay 2 "${auth_header[@]}" "$api" || true)
+        specific_version=$(printf '%s' "$json" \
+            | grep -m1 '"tag_name"' \
+            | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v?([^"]+)".*/\1/' || true)
+
+        if [ -z "$specific_version" ]; then
+            print_message error "Failed to fetch the latest version from ${REPO}"
+            print_message info "Set VERSION or pass --version <version>, and export GITHUB_TOKEN if you are rate limited."
             exit 1
         fi
+    else
+        specific_version="${requested_version#v}"
+    fi
+
+    url="https://github.com/${REPO}/releases/download/v${specific_version}/${ASSET}"
+    http_status=$(curl -sIL -o /dev/null -w "%{http_code}" "$url" || true)
+    if [ "$http_status" = "404" ]; then
+        print_message error "Error: release v${specific_version} has no ${ASSET}"
+        print_message info "Available releases: https://github.com/${REPO}/releases"
+        exit 1
+    fi
+    if [ "$http_status" != "200" ]; then
+        print_message error "Failed to reach release asset (HTTP ${http_status})"
+        exit 1
     fi
 fi
 
-print_message() {
-    local level=$1
-    local message=$2
-    local color=""
-
-    case $level in
-        info) color="${NC}" ;;
-        warning) color="${NC}" ;;
-        error) color="${RED}" ;;
-    esac
-
-    echo -e "${color}${message}${NC}"
-}
-
 check_version() {
-    if command -v opencode >/dev/null 2>&1; then
-        opencode_path=$(which opencode)
-
-        ## Check the installed version
-        installed_version=$(opencode --version 2>/dev/null || echo "")
-
-        if [[ "$installed_version" != "$specific_version" ]]; then
-            print_message info "${MUTED}Installed version: ${NC}$installed_version."
-        else
-            print_message info "${MUTED}Version ${NC}$specific_version${MUTED} already installed"
-            exit 0
-        fi
+    if command -v "$APP" >/dev/null 2>&1; then
+        installed_version=$("$APP" --version 2>/dev/null | awk '{print $NF}' || echo "")
+        installed_version="${installed_version#v}"
+        print_message info "${MUTED}Installed version: ${NC}${installed_version}"
     fi
-}
-
-unbuffered_sed() {
-    if echo | sed -u -e "" >/dev/null 2>&1; then
-        sed -nu "$@"
-    elif echo | sed -l -e "" >/dev/null 2>&1; then
-        sed -nl "$@"
-    else
-        local pad="$(printf "\n%512s" "")"
-        sed -ne "s/$/\\${pad}/" "$@"
-    fi
-}
-
-print_progress() {
-    local bytes="$1"
-    local length="$2"
-    [ "$length" -gt 0 ] || return 0
-
-    local width=50
-    local percent=$(( bytes * 100 / length ))
-    [ "$percent" -gt 100 ] && percent=100
-    local on=$(( percent * width / 100 ))
-    local off=$(( width - on ))
-
-    local filled=$(printf "%*s" "$on" "")
-    filled=${filled// /■}
-    local empty=$(printf "%*s" "$off" "")
-    empty=${empty// /･}
-
-    printf "\r${ORANGE}%s%s %3d%%${NC}" "$filled" "$empty" "$percent" >&4
-}
-
-download_with_progress() {
-    local url="$1"
-    local output="$2"
-
-    if [ -t 2 ]; then
-        exec 4>&2
-    else
-        exec 4>/dev/null
-    fi
-
-    local tmp_dir=${TMPDIR:-/tmp}
-    local basename="${tmp_dir}/opencode_install_$$"
-    local tracefile="${basename}.trace"
-
-    rm -f "$tracefile"
-    mkfifo "$tracefile"
-
-    # Hide cursor
-    printf "\033[?25l" >&4
-
-    trap "trap - RETURN; rm -f \"$tracefile\"; printf '\033[?25h' >&4; exec 4>&-" RETURN
-
-    (
-        curl --trace-ascii "$tracefile" -s -L -o "$output" "$url"
-    ) &
-    local curl_pid=$!
-
-    unbuffered_sed \
-        -e 'y/ACDEGHLNORTV/acdeghlnortv/' \
-        -e '/^0000: content-length:/p' \
-        -e '/^<= recv data/p' \
-        "$tracefile" | \
-    {
-        local length=0
-        local bytes=0
-
-        while IFS=" " read -r -a line; do
-            [ "${#line[@]}" -lt 2 ] && continue
-            local tag="${line[0]} ${line[1]}"
-
-            if [ "$tag" = "0000: content-length:" ]; then
-                length="${line[2]}"
-                length=$(echo "$length" | tr -d '\r')
-                bytes=0
-            elif [ "$tag" = "<= recv" ]; then
-                local size="${line[3]}"
-                bytes=$(( bytes + size ))
-                if [ "$length" -gt 0 ]; then
-                    print_progress "$bytes" "$length"
-                fi
-            fi
-        done
-    }
-
-    wait $curl_pid
-    local ret=$?
-    echo "" >&4
-    return $ret
 }
 
 download_and_install() {
@@ -331,34 +185,34 @@ download_and_install() {
     local tmp_dir="${TMPDIR:-/tmp}/opencode_install_$$"
     mkdir -p "$tmp_dir"
 
-    if [[ "$os" == "windows" ]] || ! [ -t 2 ] || ! download_with_progress "$url" "$tmp_dir/$filename"; then
-        # Fallback to standard curl on Windows, non-TTY environments, or if custom progress fails
-        curl -# -L -o "$tmp_dir/$filename" "$url"
-    fi
-
-    if [ "$os" = "linux" ]; then
-        tar -xzf "$tmp_dir/$filename" -C "$tmp_dir"
-        # Find and move the opencode binary
-        OPENCODE_BIN=$(find "$tmp_dir" -name opencode -type f -printf '%h' 2>/dev/null | head -1)
-        if [ -n "$OPENCODE_BIN" ]; then
-            mv "$OPENCODE_BIN/opencode" "$INSTALL_DIR"
-        else
-            echo -e "${RED}Error: opencode binary not found${NC}"
-            ls -la "$tmp_dir"
-            exit 1
-        fi
+    if [ -t 2 ]; then
+        curl -fL --retry 3 --retry-delay 2 -# -o "$tmp_dir/$ASSET" "$url"
     else
-        unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
+        curl -fsSL --retry 3 --retry-delay 2 -o "$tmp_dir/$ASSET" "$url"
     fi
 
-    chmod 755 "${INSTALL_DIR}/opencode"
+    tar -xzf "$tmp_dir/$ASSET" -C "$tmp_dir"
+
+    local src
+    src=$(find "$tmp_dir" -type f -name "$APP" | head -n 1)
+    if [ -z "$src" ]; then
+        print_message error "Error: opencode binary not found in archive"
+        ls -la "$tmp_dir"
+        rm -rf "$tmp_dir"
+        exit 1
+    fi
+
+    install -m 755 "$src" "${INSTALL_DIR}/${APP}"
     rm -rf "$tmp_dir"
+
+    if ! "${INSTALL_DIR}/${APP}" --version >/dev/null 2>&1; then
+        print_message warning "Warning: installed binary could not run (--version failed). Check libc/CPU compatibility."
+    fi
 }
 
 install_from_binary() {
     print_message info "\n${MUTED}Installing ${NC}opencode ${MUTED}from: ${NC}$binary_path"
-    cp "$binary_path" "${INSTALL_DIR}/opencode"
-    chmod 755 "${INSTALL_DIR}/opencode"
+    install -m 755 "$binary_path" "${INSTALL_DIR}/${APP}"
 }
 
 if [ -n "$binary_path" ]; then
@@ -367,7 +221,6 @@ else
     check_version
     download_and_install
 fi
-
 
 add_to_path() {
     local config_file=$1
@@ -387,7 +240,7 @@ add_to_path() {
 
 XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 
-current_shell=$(basename "$SHELL")
+current_shell=$(basename "${SHELL:-sh}")
 case $current_shell in
     fish)
         config_files="$HOME/.config/fish/config.fish"
@@ -405,7 +258,6 @@ case $current_shell in
         config_files="$HOME/.ashrc $HOME/.profile /etc/profile"
     ;;
     *)
-        # Default case if none of the above matches
         config_files="$HOME/.bashrc $HOME/.bash_profile $XDG_CONFIG_HOME/bash/.bashrc $XDG_CONFIG_HOME/bash/.bash_profile"
     ;;
 esac
@@ -427,16 +279,7 @@ if [[ "$no_modify_path" != "true" ]]; then
             fish)
                 add_to_path "$config_file" "fish_add_path $INSTALL_DIR"
             ;;
-            zsh)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-            ;;
-            bash)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-            ;;
-            ash)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-            ;;
-            sh)
+            zsh|bash|ash|sh)
                 add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
             ;;
             *)
@@ -463,7 +306,7 @@ echo -e ""
 echo -e "${MUTED}OpenCode includes free models, to start:${NC}"
 echo -e ""
 echo -e "cd <project>  ${MUTED}# Open directory${NC}"
-echo -e "opencode      ${MUTED}# Run command${NC}"
+echo -e "opencode      ${MUTED}# Run command (web UI: opencode serve)${NC}"
 echo -e ""
 echo -e "${MUTED}For more information visit ${NC}https://opencode.ai/docs"
 echo -e ""

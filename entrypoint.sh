@@ -14,8 +14,12 @@ SOURCE='/home'
 git config --global user.email 'badal@example.com'
 git config --global user.name 'Badal'
 
-# Set OpenCode path
-OP_PATH=$(find / -name opencode -type f -printf '%h' -quit 2>/dev/null)
+# Set OpenCode path (prefer the standard install dir, fall back to a search)
+if [ -x "$HOME/.opencode/bin/opencode" ]; then
+    OP_PATH="$HOME/.opencode/bin"
+else
+    OP_PATH=$(find / -name opencode -type f -printf '%h' -quit 2>/dev/null)
+fi
 export PATH="$OP_PATH:$PATH"
 
 # ============================================
@@ -97,11 +101,13 @@ run_start() {
 
     start_opencode() {
         echo '=== [STEP 2] STARTING OPENCODE ==='
-        export OPENCODE_SERVER_USERNAME=${OPENCODE_SERVER_USERNAME}
-        export OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD}
-        
-        # '>' की जगह 2>&1 | tee इस्तेमाल करेंगे ताकि logs फाइल में भी सेव हों और स्क्रीन पर भी दिखें! 👀
-        opencode web --port 7860 --hostname 0.0.0.0 2>&1 | tee /tmp/opencode.log &
+        if [ -z "${OPENCODE_SERVER_PASSWORD:-}" ]; then
+            echo '=== [WARN] OPENCODE_SERVER_PASSWORD not set - server will use a random password ==='
+        fi
+        [ -n "$OPENCODE_PID" ] && kill -9 "$OPENCODE_PID" 2>/dev/null || true
+
+        : > /tmp/opencode.log
+        opencode serve --hostname 0.0.0.0 --port 7860 >> /tmp/opencode.log 2>&1 &
         OPENCODE_PID=$!
         echo "=== [STEP 2] OPENCODE STARTED (PID: $OPENCODE_PID) ==="
     }
@@ -132,6 +138,9 @@ run_start() {
 
     start_opencode
     sleep 10
+
+    # Stream server logs to the container output (survives restarts/truncation)
+    tail -n +1 -f /tmp/opencode.log &
 
     # RAM watchdog background mein chalao
     ram_watchdog &
