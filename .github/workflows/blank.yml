@@ -99,7 +99,7 @@ jobs:
           done
           echo "✅ OpenCode Server is LIVE and accepting connections!"
 
-      - name: "Bore Tunnel & Master Watchdog"
+      - name: "Tunnel & Master Watchdog (Bore + Pinggy Fallback)"
         env:
           REDIS_URL: ${{ secrets.REDIS_URL }}
           REDIS_TOKEN: ${{ secrets.REDIS_TOKEN }}
@@ -109,41 +109,128 @@ jobs:
           tar -xzf bore-v0.5.1-x86_64-unknown-linux-musl.tar.gz
           chmod +x bore
 
+          TUNNEL_MODE="bore"
+          BORE_FAIL_COUNT=0
+          BORE_FAIL_WINDOW_START=0
+          BORE_PID=""
+          PINGGY_PID=""
+
+          is_pid_alive() {
+            local pid="$1"
+            [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ! ps -p "$pid" -o stat= 2>/dev/null | grep -q 'Z'
+          }
+
+          update_redis_tunnel() {
+            local url="$1"
+            echo "::add-mask::$url"
+            curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
+                 -H "Authorization: Bearer $REDIS_TOKEN" \
+                 -d "\"$url\"" > /dev/null 2>&1 || true
+            echo "Redis Updated!"
+          }
+
           echo "=== Starting Master Watchdog ==="
           while true; do
             if ! docker ps | grep -q opencode-container; then
-              echo "❌ CRITICAL: Docker container died! Exiting..."
+              echo "CRITICAL: Docker container died! Exiting..."
               exit 1
             fi
 
-            if ! pgrep -f "bore local" > /dev/null; then
-              echo "⚠️ Bore is down. Starting bore tunnel..."
-              ./bore local 7860 --to bore.pub > bore.log 2>&1 &
-              
-              sleep 5
+            if [ "$TUNNEL_MODE" = "bore" ]; then
+              if ! is_pid_alive "$BORE_PID" && ! pgrep -f "bore local" > /dev/null; then
+                echo "Bore is down. Starting bore tunnel..."
+                pkill -f "bore local" 2>/dev/null || true
+                : > bore.log
+                ./bore local 7860 --to bore.pub > bore.log 2>&1 &
+                BORE_PID=$!
 
-              BORE_PORT=$(grep -oP 'listening at bore\.pub:\K\d+' bore.log | tail -1)
-              
-              if [ -n "$BORE_PORT" ]; then
-                BORE_URL="http://bore.pub:$BORE_PORT"
-                
-                echo "::add-mask::$BORE_URL"
-                echo "::add-mask::$BORE_PORT"
-                
-                echo "✅ TUNNEL ESTABLISHED: [ URL HIDDEN FOR SECURITY ]"
-                
-                curl -s -X POST "$REDIS_URL/set/opencode_tunnel" \
-                     -H "Authorization: Bearer $REDIS_TOKEN" \
-                     -d "\"$BORE_URL\"" > /dev/null 2>&1
-                
-                echo "✅ Redis Updated!"
-              else
-                echo "❌ Failed to get bore port. Will retry next loop."
+                BORE_PORT=""
+                for i in $(seq 1 10); do
+                  if ! is_pid_alive "$BORE_PID"; then
+                    break
+                  fi
+                  BORE_PORT=$(grep -oP 'listening at bore\.pub:\K\d+' bore.log 2>/dev/null | tail -1 || true)
+                  if [ -n "$BORE_PORT" ]; then
+                    break
+                  fi
+                  sleep 1
+                done
+
+                if [ -n "$BORE_PORT" ] && is_pid_alive "$BORE_PID"; then
+                  BORE_URL="http://bore.pub:$BORE_PORT"
+                  echo "::add-mask::$BORE_PORT"
+                  echo "BORE TUNNEL ESTABLISHED: [ URL HIDDEN FOR SECURITY ]"
+                  update_redis_tunnel "$BORE_URL"
+                  BORE_FAIL_COUNT=0
+                  BORE_FAIL_WINDOW_START=0
+                else
+                  kill "$BORE_PID" 2>/dev/null || true
+                  [ -n "$BORE_PID" ] && wait "$BORE_PID" 2>/dev/null || true
+                  pkill -f "bore local" 2>/dev/null || true
+                  BORE_PID=""
+
+                  NOW=$(date +%s)
+                  if [ "$BORE_FAIL_COUNT" -eq 0 ] || [ $((NOW - BORE_FAIL_WINDOW_START)) -gt 1800 ]; then
+                    BORE_FAIL_WINDOW_START=$NOW
+                    BORE_FAIL_COUNT=1
+                  else
+                    BORE_FAIL_COUNT=$((BORE_FAIL_COUNT + 1))
+                  fi
+
+                  echo "Failed to get bore port ($BORE_FAIL_COUNT/3 consecutive fails in 30m window)."
+
+                  if [ "$BORE_FAIL_COUNT" -ge 3 ]; then
+                    echo "Bore failed 3 consecutive times within 30 minutes. Switching to Pinggy for this run!"
+                    TUNNEL_MODE="pinggy"
+                    continue
+                  fi
+                fi
+              fi
+            fi
+
+            if [ "$TUNNEL_MODE" = "pinggy" ]; then
+              if ! is_pid_alive "$PINGGY_PID"; then
+                echo "Pinggy is down. Starting Pinggy tunnel..."
+                [ -n "$PINGGY_PID" ] && wait "$PINGGY_PID" 2>/dev/null || true
+                pkill -f "pinggy.io" 2>/dev/null || true
+                : > pinggy.log
+                nohup ssh -p 443 \
+                  -o StrictHostKeyChecking=no \
+                  -o UserKnownHostsFile=/dev/null \
+                  -o ExitOnForwardFailure=yes \
+                  -o ConnectTimeout=15 \
+                  -o ServerAliveInterval=30 \
+                  -o ServerAliveCountMax=3 \
+                  -R 0:localhost:7860 a.pinggy.io > pinggy.log 2>&1 < /dev/null &
+                PINGGY_PID=$!
+
+                PINGGY_URL=""
+                for i in $(seq 1 12); do
+                  if ! is_pid_alive "$PINGGY_PID"; then
+                    break
+                  fi
+                  PINGGY_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.link' pinggy.log 2>/dev/null | tail -1 || true)
+                  if [ -n "$PINGGY_URL" ]; then
+                    break
+                  fi
+                  sleep 1
+                done
+
+                if [ -n "$PINGGY_URL" ] && is_pid_alive "$PINGGY_PID"; then
+                  echo "PINGGY TUNNEL ESTABLISHED: [ URL HIDDEN FOR SECURITY ]"
+                  update_redis_tunnel "$PINGGY_URL"
+                else
+                  echo "Failed to get Pinggy URL. Will retry next loop."
+                  kill "$PINGGY_PID" 2>/dev/null || true
+                  [ -n "$PINGGY_PID" ] && wait "$PINGGY_PID" 2>/dev/null || true
+                  pkill -f "pinggy.io" 2>/dev/null || true
+                  PINGGY_PID=""
+                fi
               fi
             fi
 
             if ! curl -s http://localhost:3100/health > /dev/null 2>&1; then
-              echo "⚠️ ai-proxy down! Restarting..."
+              echo "ai-proxy down! Restarting..."
               cd "$HOME/ai-proxy" && PORT=3100 nohup node src/index.js > /tmp/ai-proxy.log 2>&1 &
               sleep 3
             fi
