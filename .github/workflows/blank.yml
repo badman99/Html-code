@@ -194,7 +194,7 @@ jobs:
                 [ -n "$PINGGY_PID" ] && wait "$PINGGY_PID" 2>/dev/null || true
                 pkill -f "pinggy.io" 2>/dev/null || true
                 : > pinggy.log
-                nohup ssh -p 443 \
+                nohup ssh -p 443 -T \
                   -o StrictHostKeyChecking=no \
                   -o UserKnownHostsFile=/dev/null \
                   -o ExitOnForwardFailure=yes \
@@ -209,7 +209,7 @@ jobs:
                   if ! is_pid_alive "$PINGGY_PID"; then
                     break
                   fi
-                  PINGGY_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.pinggy\.link' pinggy.log 2>/dev/null | tail -1 || true)
+                  PINGGY_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.(pinggy-free\.link|free\.pinggy\.net|pinggy\.link|pinggy\.online)' pinggy.log 2>/dev/null | head -1 || true)
                   if [ -n "$PINGGY_URL" ]; then
                     break
                   fi
@@ -221,6 +221,7 @@ jobs:
                   update_redis_tunnel "$PINGGY_URL"
                 else
                   echo "Failed to get Pinggy URL. Will retry next loop."
+                  tail -5 pinggy.log 2>/dev/null || true
                   kill "$PINGGY_PID" 2>/dev/null || true
                   [ -n "$PINGGY_PID" ] && wait "$PINGGY_PID" 2>/dev/null || true
                   pkill -f "pinggy.io" 2>/dev/null || true
